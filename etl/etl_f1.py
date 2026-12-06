@@ -30,6 +30,9 @@ import pandas as pd
 BASE_DIR = Path(__file__).resolve().parent.parent
 CLEAN_DIR = BASE_DIR / "data" / "clean"
 
+# Doit etre identique a la liste de la regle NonPartant dans CLASSIFY_SQL
+NON_PARTANT = ("Did not qualify", "Did not prequalify", "Withdrew", "107% Rule")
+
 DEFAULT_SERVER = r"localhost\SQLEXPRESS"
 DEFAULT_DATABASE = "F1_DW"
 DEFAULT_DRIVER = "ODBC Driver 18 for SQL Server"
@@ -153,7 +156,7 @@ def build_fact_results(results, races, status, keys) -> pd.DataFrame:
 
     # libelle du statut -> is_dnf (meme regle que la classification SQL)
     status_label = r["statusId"].map(status.set_index("statusId")["status"])
-    dnf = (~is_finished(status_label)).astype(int)
+    dnf = (~is_finished(status_label) & ~status_label.isin(NON_PARTANT)).astype(int)
 
     grid = to_int(r["grid"])
     position_final = to_int(r["position"])          # NULL si non classe
@@ -269,6 +272,9 @@ CLASSIFY_SQL = [
     "'Spark plugs','Steering','Supercharger','Technical','Track rod','Tyre','Tyre puncture',"
     "'Vibrations','Water pipe','Water pressure','Water pump','Wheel bearing','Wheel nut',"
     "'Wheel rim')",
+     # Non-partants : n'ont jamais pris le depart, ce ne sont pas des abandons
+    "UPDATE Dim_Status SET status_category = 'NonPartant', is_dnf = 0 "
+    "WHERE status IN ('Did not qualify','Did not prequalify','Withdrew','107% Rule')",
 ]
 
 
