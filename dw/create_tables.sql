@@ -25,7 +25,7 @@ DROP TABLE IF EXISTS Dim_Constructor;
 DROP TABLE IF EXISTS Dim_Driver;
 GO
 
-/* ===================== DIMENSIONS ===================== */
+
 
 CREATE TABLE Dim_Driver (
     driver_key    INT IDENTITY(1,1) PRIMARY KEY,
@@ -74,7 +74,7 @@ CREATE TABLE Dim_Status (
     status_id       INT           NOT NULL UNIQUE, -- status.statusId
     status          NVARCHAR(100) NOT NULL,
     status_category VARCHAR(20)   NOT NULL DEFAULT 'Autre'
-        CHECK (status_category IN ('Classe','Mecanique','Accident','Autre')),
+        CHECK (status_category IN ('Classe','Mecanique','Accident','Autre','NonPartant')),
     is_dnf          BIT           NOT NULL DEFAULT 1
 );
 
@@ -113,27 +113,28 @@ CREATE TABLE Fact_PitStops (
     CONSTRAINT UQ_PitStop UNIQUE (race_key, driver_key, stop_number)
 );
 
-/* Index pour accelerer Power BI */
+
 CREATE INDEX IX_FR_race        ON Fact_Results(race_key);
 CREATE INDEX IX_FR_driver      ON Fact_Results(driver_key);
 CREATE INDEX IX_FR_constructor ON Fact_Results(constructor_key);
 CREATE INDEX IX_FP_race_driver ON Fact_PitStops(race_key, driver_key);
 GO
 
-/* ================== VUES ANALYTIQUES (KPIs) ================== */
+ 
 
 /* KPI 1 : Surperformance pilote = points du pilote - points moyens du/des coequipier(s)
            dans la meme course et la meme voiture */
 CREATE VIEW vw_driver_vs_teammate AS
-SELECT  r.race_key, r.driver_key, r.constructor_key,
-        r.points,
+SELECT  r.race_key, r.driver_key, r.constructor_key, r.points,
         AVG(t.points)            AS teammate_points,
         r.points - AVG(t.points) AS points_delta
 FROM Fact_Results r
+JOIN Dim_Status sr ON sr.status_key = r.status_key AND sr.status_category <> 'NonPartant'
 JOIN Fact_Results t
   ON  t.race_key        = r.race_key
   AND t.constructor_key = r.constructor_key
   AND t.driver_key     <> r.driver_key
+JOIN Dim_Status st ON st.status_key = t.status_key AND st.status_category <> 'NonPartant'
 GROUP BY r.race_key, r.driver_key, r.constructor_key, r.points;
 GO
 
@@ -160,6 +161,7 @@ FROM Fact_Results r
 JOIN Dim_Constructor c ON c.constructor_key = r.constructor_key
 JOIN Dim_Race ra       ON ra.race_key       = r.race_key
 JOIN Dim_Status s      ON s.status_key      = r.status_key
+WHERE s.status_category <> 'NonPartant'
 GROUP BY c.name, ra.decade;
 GO
 
