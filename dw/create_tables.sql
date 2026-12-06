@@ -2,7 +2,7 @@
    Projet BI : F1 - L'Homme vs La Machine
    Fichier : dw/create_tables.sql
    SGBD    : SQL Server (T-SQL)
-   Modele  :  constellation de faits (2 etoiles : Fact_Results et Fact_PitStops)
+   Modele  : constellation de faits (2 etoiles : Fact_Results et Fact_PitStops)
    Grain Fact_Results  : 1 ligne = 1 pilote dans 1 course
    Grain Fact_PitStops : 1 ligne = 1 arret au stand d'un pilote dans 1 course
    ===================================================================== */
@@ -25,8 +25,8 @@ DROP TABLE IF EXISTS Dim_Constructor;
 DROP TABLE IF EXISTS Dim_Driver;
 GO
 
+/* ===================== DIMENSIONS ===================== */
 
-/* DIMENSIONS */
 CREATE TABLE Dim_Driver (
     driver_key    INT IDENTITY(1,1) PRIMARY KEY,
     driver_id     INT           NOT NULL UNIQUE,   -- drivers.driverId
@@ -113,35 +113,57 @@ CREATE TABLE Fact_PitStops (
     CONSTRAINT UQ_PitStop UNIQUE (race_key, driver_key, stop_number)
 );
 
-
 CREATE INDEX IX_FR_race        ON Fact_Results(race_key);
 CREATE INDEX IX_FR_driver      ON Fact_Results(driver_key);
 CREATE INDEX IX_FR_constructor ON Fact_Results(constructor_key);
 CREATE INDEX IX_FP_race_driver ON Fact_PitStops(race_key, driver_key);
 GO
 
- 
-/*  VUES ANALYTIQUES (KPIs) */
-/* KPI 1 : Surperformance pilote = points du pilote - points moyens du/des coequipier(s)
-           dans la meme course et la meme voiture */
+/* ================== VUES ANALYTIQUES (KPIs) ================== */
+
+/* KPI 1 : Surperformance pilote vs coequipier(s) de la MEME ECURIE
+   (meme ecurie, pas forcement une voiture strictement identique).
+   - points_delta       : ecart brut de points dans la course
+   - points_delta_norm  : ecart divise par le maximum de points d'une course de la saison
+                          (compense le bareme : 8/9/10/25 points selon les epoques).
+                          Approximation : depuis 2019 le maximum observe peut valoir 26
+                          (victoire + meilleur tour), la constante reste identique dans
+                          une saison donnee.
+   - Les abandons (accident, mecanique, autre) restent des courses a 0 point : on compare
+     les points REELLEMENT obtenus. Les non-partants sont exclus.
+   - Agreger ensuite par pilote ET par saison, avec un minimum de courses comparees. */
 CREATE VIEW vw_driver_vs_teammate AS
-SELECT  r.race_key, r.driver_key, r.constructor_key, r.points,
+WITH season_max AS (
+    SELECT ra.season, MAX(fr.points) AS win_points
+    FROM Fact_Results fr
+    JOIN Dim_Race ra ON ra.race_key = fr.race_key
+    GROUP BY ra.season
+)
+SELECT  r.race_key, ra.season, r.driver_key, r.constructor_key, r.points,
         AVG(t.points)            AS teammate_points,
-        r.points - AVG(t.points) AS points_delta
+        r.points - AVG(t.points) AS points_delta,
+        CAST(r.points - AVG(t.points) AS FLOAT) / NULLIF(m.win_points, 0) AS points_delta_norm
 FROM Fact_Results r
-JOIN Dim_Status sr ON sr.status_key = r.status_key AND sr.status_category <> 'NonPartant'
+JOIN Dim_Race ra     ON ra.race_key = r.race_key
+JOIN season_max m    ON m.season    = ra.season
+JOIN Dim_Status sr   ON sr.status_key = r.status_key AND sr.status_category <> 'NonPartant'
 JOIN Fact_Results t
   ON  t.race_key        = r.race_key
   AND t.constructor_key = r.constructor_key
   AND t.driver_key     <> r.driver_key
-JOIN Dim_Status st ON st.status_key = t.status_key AND st.status_category <> 'NonPartant'
-GROUP BY r.race_key, r.driver_key, r.constructor_key, r.points;
+JOIN Dim_Status st   ON st.status_key = t.status_key AND st.status_category <> 'NonPartant'
+GROUP BY r.race_key, ra.season, r.driver_key, r.constructor_key, r.points, m.win_points;
 GO
 
-/* KPI 2 : Impact des pit-stops (grain : 1 ligne = 1 pilote dans 1 course)
-   ATTENTION : race_positions_gained est une valeur de la COURSE (grille - arrivee),
-   repetee pour chaque arret du pilote. Ce n'est pas le gain d'un arret individuel.
-   pit_delta_vs_race = duree moyenne du pilote - duree moyenne des arrets de la course. */
+/* KPI 2 : Pit-stops (grain : 1 ligne = 1 pilote dans 1 course)
+   - avg_pit_seconds : duree telle que fournie par la source (a notre connaissance, temps
+     passe dans la voie des stands, pas le temps d'immobilisation : a verifier et a citer
+     dans le rapport).
+   - nb_stops vs nb_stops_with_duration : COUNT(*) compte tous les arrets, COUNT(colonne)
+     seulement ceux dont la duree est exploitable (AVG ignore les NULL).
+   - race_positions_gained : gain de la COURSE (grille - arrivee), repete sur chaque arret ;
+     ce n'est PAS le gain d'un arret. Limite aux pilotes classes : pour un abandon, les
+     "places perdues" viennent de l'abandon et pas du pit-stop. */
 CREATE VIEW vw_pitstop_impact AS
 WITH race_avg AS (
     SELECT race_key,
@@ -151,19 +173,23 @@ WITH race_avg AS (
 )
 SELECT  p.race_key, p.driver_key,
         COUNT(*)                                   AS nb_stops,
+        COUNT(p.duration_ms)                       AS nb_stops_with_duration,
         AVG(CAST(p.duration_ms AS FLOAT)) / 1000.0 AS avg_pit_seconds,
         AVG(CAST(p.duration_ms AS FLOAT)) / 1000.0
           - ra.race_avg_pit_seconds                AS pit_delta_vs_race,
-        MAX(r.positions_gained)                    AS race_positions_gained
+        MAX(CASE WHEN r.position_final IS NOT NULL
+                 THEN r.positions_gained END)      AS race_positions_gained
 FROM Fact_PitStops p
 JOIN Fact_Results r ON r.race_key = p.race_key AND r.driver_key = p.driver_key
 JOIN race_avg ra    ON ra.race_key = p.race_key
 GROUP BY p.race_key, p.driver_key, ra.race_avg_pit_seconds;
 GO
 
-/* KPI 3 : Fiabilite mecanique par ecurie et par decennie */
+/* KPI 3 : Fiabilite mecanique par ecurie et par decennie
+   - constructor_key ajoute : on ne s'appuie plus uniquement sur le nom.
+   - Denominateur = departs effectifs (non-partants exclus). */
 CREATE VIEW vw_reliability_constructor_decade AS
-SELECT  c.name AS constructor, ra.decade,
+SELECT  c.constructor_key, c.name AS constructor, ra.decade,
         COUNT(*)                                                        AS starts,
         SUM(CASE WHEN s.status_category = 'Mecanique' THEN 1 ELSE 0 END) AS dnf_mecanique,
         SUM(CASE WHEN s.status_category = 'Accident'  THEN 1 ELSE 0 END) AS dnf_accident,
@@ -174,26 +200,8 @@ JOIN Dim_Constructor c ON c.constructor_key = r.constructor_key
 JOIN Dim_Race ra       ON ra.race_key       = r.race_key
 JOIN Dim_Status s      ON s.status_key      = r.status_key
 WHERE s.status_category <> 'NonPartant'
-GROUP BY c.name, ra.decade;
+GROUP BY c.constructor_key, c.name, ra.decade;
 GO
 
-/* ============ CLASSIFICATION DES STATUTS (a lancer APRES le chargement de Dim_Status) ============
-   Regle : 'Finished' et '+N Laps' = Classe ; mots-cles techniques = Mecanique ;
-           collisions/sorties = Accident ; le reste = Autre (a verifier a la main). */
-/*
-UPDATE Dim_Status SET status_category = 'Autre', is_dnf = 1;
-
-UPDATE Dim_Status SET status_category = 'Classe', is_dnf = 0
-WHERE status = 'Finished' OR status LIKE '+% Lap%';
-
-UPDATE Dim_Status SET status_category = 'Accident'
-WHERE status IN ('Accident','Collision','Spun off','Collision damage','Fatal accident');
-
-UPDATE Dim_Status SET status_category = 'Mecanique'
-WHERE status IN ('Engine','Gearbox','Transmission','Clutch','Hydraulics','Electrical',
-                 'Brakes','Suspension','Overheating','Oil leak','Oil pressure','Water leak',
-                 'Fuel system','Turbo','Radiator','Wheel','Puncture','Power Unit',
-                 'Mechanical','Differential','Driveshaft','Exhaust','Throttle');
-
-SELECT status, status_category FROM Dim_Status ORDER BY status_category, status;  -- verification
-*/
+/* La classification des statuts (Classe / Mecanique / Accident / NonPartant / Autre)
+   est faite par etl/etl_f1.py (CLASSIFY_SQL), qui fait reference. */
