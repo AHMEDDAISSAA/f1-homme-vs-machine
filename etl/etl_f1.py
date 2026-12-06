@@ -248,8 +248,10 @@ def fetch_keys(engine, table: str, natural: str, key: str) -> dict:
         df = pd.read_sql(text(f"SELECT {key}, {natural} FROM {table}"), conn)
     return dict(zip(df[natural], df[key]))
 
+# Une seule source de verite : la constante NON_PARTANT definie en haut du fichier
+_NP_SQL = ",".join(f"'{s}'" for s in NON_PARTANT)
 
-# Meme logique que le bloc commente a la fin de dw/create_tables.sql
+# Classification des statuts : source de verite du projet (le script SQL n'en contient plus)
 CLASSIFY_SQL = [
     "UPDATE Dim_Status SET status_category = 'Autre', is_dnf = 1",
     "UPDATE Dim_Status SET status_category = 'Classe', is_dnf = 0 "
@@ -274,7 +276,7 @@ CLASSIFY_SQL = [
     "'Wheel rim')",
      # Non-partants : n'ont jamais pris le depart, ce ne sont pas des abandons
     "UPDATE Dim_Status SET status_category = 'NonPartant', is_dnf = 0 "
-    "WHERE status IN ('Did not qualify','Did not prequalify','Withdrew','107% Rule')",
+    f"WHERE status IN ({_NP_SQL})",
 ]
 
 

@@ -2,7 +2,7 @@
    Projet BI : F1 - L'Homme vs La Machine
    Fichier : dw/create_tables.sql
    SGBD    : SQL Server (T-SQL)
-   Modele  : schema en etoile
+   Modele  :  constellation de faits (2 etoiles : Fact_Results et Fact_PitStops)
    Grain Fact_Results  : 1 ligne = 1 pilote dans 1 course
    Grain Fact_PitStops : 1 ligne = 1 arret au stand d'un pilote dans 1 course
    ===================================================================== */
@@ -26,7 +26,7 @@ DROP TABLE IF EXISTS Dim_Driver;
 GO
 
 
-
+/* DIMENSIONS */
 CREATE TABLE Dim_Driver (
     driver_key    INT IDENTITY(1,1) PRIMARY KEY,
     driver_id     INT           NOT NULL UNIQUE,   -- drivers.driverId
@@ -121,7 +121,7 @@ CREATE INDEX IX_FP_race_driver ON Fact_PitStops(race_key, driver_key);
 GO
 
  
-
+/*  VUES ANALYTIQUES (KPIs) */
 /* KPI 1 : Surperformance pilote = points du pilote - points moyens du/des coequipier(s)
            dans la meme course et la meme voiture */
 CREATE VIEW vw_driver_vs_teammate AS
@@ -138,15 +138,27 @@ JOIN Dim_Status st ON st.status_key = t.status_key AND st.status_category <> 'No
 GROUP BY r.race_key, r.driver_key, r.constructor_key, r.points;
 GO
 
-/* KPI 2 : Impact des pit-stops (par pilote et par course) */
+/* KPI 2 : Impact des pit-stops (grain : 1 ligne = 1 pilote dans 1 course)
+   ATTENTION : race_positions_gained est une valeur de la COURSE (grille - arrivee),
+   repetee pour chaque arret du pilote. Ce n'est pas le gain d'un arret individuel.
+   pit_delta_vs_race = duree moyenne du pilote - duree moyenne des arrets de la course. */
 CREATE VIEW vw_pitstop_impact AS
+WITH race_avg AS (
+    SELECT race_key,
+           AVG(CAST(duration_ms AS FLOAT)) / 1000.0 AS race_avg_pit_seconds
+    FROM Fact_PitStops
+    GROUP BY race_key
+)
 SELECT  p.race_key, p.driver_key,
-        COUNT(*)                         AS nb_stops,
+        COUNT(*)                                   AS nb_stops,
         AVG(CAST(p.duration_ms AS FLOAT)) / 1000.0 AS avg_pit_seconds,
-        MAX(r.positions_gained)          AS positions_gained
+        AVG(CAST(p.duration_ms AS FLOAT)) / 1000.0
+          - ra.race_avg_pit_seconds                AS pit_delta_vs_race,
+        MAX(r.positions_gained)                    AS race_positions_gained
 FROM Fact_PitStops p
 JOIN Fact_Results r ON r.race_key = p.race_key AND r.driver_key = p.driver_key
-GROUP BY p.race_key, p.driver_key;
+JOIN race_avg ra    ON ra.race_key = p.race_key
+GROUP BY p.race_key, p.driver_key, ra.race_avg_pit_seconds;
 GO
 
 /* KPI 3 : Fiabilite mecanique par ecurie et par decennie */
